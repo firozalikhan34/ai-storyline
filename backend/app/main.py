@@ -157,6 +157,35 @@ def media(pid:str,sid:str,kind:str):
         filename=s.image_path if kind=="image" else s.video_path
         if not filename or not Path(filename).exists():raise HTTPException(404)
         return FileResponse(filename)
+@app.post("/api/projects/{pid}/audio/{kind}")
+async def upload_audio(pid:str,kind:str,file:UploadFile=File(...)):
+    if kind not in ("voiceover","music"):raise HTTPException(404,"Unsupported audio kind")
+    if file.content_type not in ("audio/mpeg","audio/wav","audio/x-wav","audio/mp4","audio/ogg"):
+        raise HTTPException(415,"Upload an MP3, WAV, M4A or OGG audio file")
+    with Session() as db:get(db,pid)
+    data=await file.read(40*1024*1024+1)
+    if len(data)>40*1024*1024:raise HTTPException(413,"Maximum 40 MB")
+    ext={"audio/mpeg":".mp3","audio/wav":".wav","audio/x-wav":".wav","audio/mp4":".m4a","audio/ogg":".ogg"}[file.content_type]
+    path=folder(pid)/(kind+ext)
+    for existing in folder(pid).glob(kind+".*"):
+        if existing.is_file():existing.unlink()
+    path.write_bytes(data)
+    return {"uploaded":True,"kind":kind,"filename":path.name}
+
+def write_subtitles(p):
+    from datetime import timedelta
+    def stamp(sec):
+        ms=round(sec*1000)
+        hh,ms=divmod(ms,3600000);mm,ms=divmod(ms,60000);ss,ms=divmod(ms,1000)
+        return f"{hh:02}:{mm:02}:{ss:02},{ms:03}"
+    start=0;lines=[]
+    for i,s in enumerate(p.scenes,1):
+        end=start+s.duration
+        text=(s.narration or "").strip()
+        if text:lines.append(f"{i}\\n{stamp(start)} --> {stamp(end)}\\n{text}\\n")
+        start=end
+    (folder(p.id)/"subtitles.srt").write_text("\\n".join(lines),encoding="utf-8")
+
 def render_task(pid):
     with Session() as db:
         p=get(db,pid)
@@ -175,6 +204,23 @@ def render_task(pid):
                 files.append(dest)
             concat=folder(pid)/"concat.txt";concat.write_text("".join(f"file '{f.name}'\n" for f in files))
             subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(concat),"-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",str(folder(pid)/"final_video.mp4")],check=True,stderr=subprocess.PIPE,timeout=300)
+            write_subtitles(p)
+            voice=next(iter(folder(pid).glob("voiceover.*")),None)
+            music=next(iter(folder(pid).glob("music.*")),None)
+            if voice or music:
+                silent=folder(pid)/"final_video.mp4"
+                mixed=folder(pid)/"mixed_video.mp4"
+                cmd=["ffmpeg","-y","-i",str(silent)]
+                if voice:cmd.extend(["-i",str(voice)])
+                if music:cmd.extend(["-i",str(music)])
+                cmd.extend(["-map","0:v:0"])
+                if voice and music:
+                    cmd.extend(["-filter_complex",f"[1:a]volume=1.0[a];[2:a]volume=0.16[b];[a][b]amix=inputs=2:duration=longest:dropout_transition=2[m]","-map","[m]"])
+                elif voice:cmd.extend(["-map","1:a:0"])
+                else:cmd.extend(["-filter_complex","[1:a]volume=0.16[a]","-map","[a]"])
+                cmd.extend(["-c:v","copy","-c:a","aac","-t",str(p.duration),"-movflags","+faststart",str(mixed)])
+                subprocess.run(cmd,check=True,stderr=subprocess.PIPE,timeout=300)
+                mixed.replace(silent)
             p.status="completed";p.error=""
         except Exception as exc:p.status="failed";p.error=str(exc)[:1000]
         db.commit()
@@ -188,7 +234,7 @@ def render(pid:str,bg:BackgroundTasks):
     bg.add_task(render_task,pid);return {"status":"rendering"}
 @app.get("/api/projects/{pid}/download/{asset}")
 def download(pid:str,asset:str):
-    if asset not in ("final_video.mp4","story.json"):raise HTTPException(404)
+    if asset not in ("final_video.mp4","story.json","subtitles.srt"):raise HTTPException(404)
     with Session() as db:get(db,pid)
     path=folder(pid)/asset
     if not path.exists():raise HTTPException(404)
