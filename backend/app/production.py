@@ -1,7 +1,7 @@
 import os, json, subprocess, math, wave, struct
 from pathlib import Path
 import httpx
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageDraw, ImageFont
 
 def run(args):
     subprocess.run(args,check=True,stderr=subprocess.PIPE,timeout=180)
@@ -52,7 +52,22 @@ def extras(p,root):
     (root/"seo.json").write_text(json.dumps(data.get("seo") or {"title":p.title,"description":" ".join(s.narration for s in p.scenes),"hashtags":["#Shorts"],"tags":[p.category,p.topic]},ensure_ascii=False,indent=2),encoding="utf-8")
     for s in p.scenes:
         if s.image_path:
-            with Image.open(s.image_path) as im:ImageOps.fit(im.convert("RGB"),(1080,1920)).save(root/"thumbnail.jpg",quality=92)
+            with Image.open(s.image_path) as im:
+                canvas=ImageOps.fit(im.convert("RGB"),(1080,1920)).convert("RGBA")
+                overlay=Image.new("RGBA",canvas.size);draw=ImageDraw.Draw(overlay)
+                for y in range(1000,1920):draw.line((0,y,1080,y),fill=(0,0,0,int(230*(y-1000)/920)))
+                canvas=Image.alpha_composite(canvas,overlay);draw=ImageDraw.Draw(canvas)
+                fontpath=os.getenv("THUMBNAIL_FONT") or ("C:/Windows/Fonts/NirmalaB.ttf" if os.name=="nt" else "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf")
+                font=ImageFont.truetype(fontpath,76)
+                lines=[];line=""
+                for word in p.title.split():
+                    candidate=(line+" "+word).strip()
+                    if line and draw.textlength(candidate,font=font)>940:lines.append(line);line=word
+                    else:line=candidate
+                if line:lines.append(line)
+                for i,line in enumerate(lines[:4]):
+                    draw.text((540,1300+i*110),line,font=font,anchor="mt",fill="#FFE04B" if i==0 else "white",stroke_width=3,stroke_fill="black")
+                canvas.convert("RGB").save(root/"thumbnail.jpg",quality=92)
             break
 
 async def video_clip(scene,root):
