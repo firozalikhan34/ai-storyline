@@ -9,6 +9,8 @@ from sqlalchemy import create_engine, Column, String, Integer, Text, ForeignKey,
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship, selectinload
 import httpx
 
+from dotenv import load_dotenv
+load_dotenv(Path(__file__).resolve().parents[2]/".env")
 ROOT=Path(os.getenv("STUDIO_DATA_DIR","storage"));ROOT.mkdir(parents=True,exist_ok=True)
 URL=os.getenv("DATABASE_URL",f"sqlite:///{ROOT/'studio.db'}")
 engine=create_engine(URL,connect_args={"check_same_thread":False} if URL.startswith("sqlite") else {})
@@ -66,7 +68,7 @@ def project(pid:str):
     with Session() as db:return out(get(db,pid))
 SYSTEM="You are a documentary filmmaker. Return only JSON with title, scenes, seo. Each scene needs narration in the requested language, visual_prompt and motion_prompt in English, characters array, duration integer, media_kind. Be cautious about disputed historical details. Scenes must be distinct. No markdown."
 async def story_ai(p):
-    request=f"Topic: {p.topic}; category: {p.category}; language: {p.language}; style: {p.style}; target length: {p.duration} seconds. Return 5-8 second cinematic scenes with a hook, middle, ending and scene-specific visuals. Keep voiceover natural and historically cautious."
+    request=f"Topic: {p.topic}; category: {p.category}; language: {p.language}; style: {p.style}; target length: {p.duration} seconds. Return exactly {max(2,round(p.duration/8))} cinematic scenes with a hook, middle, ending and scene-specific visuals. Keep voiceover natural and historically cautious."
     choices=[("GROQ_API_KEY","https://api.groq.com/openai/v1","GROQ_MODEL","llama-3.3-70b-versatile"),
       ("OPENROUTER_API_KEY","https://openrouter.ai/api/v1","OPENROUTER_MODEL","openrouter/free")]
     errors=[]
@@ -80,7 +82,7 @@ async def story_ai(p):
                 raw=r.json()["choices"][0]["message"]["content"].strip()
                 if raw.startswith("```"):raw=raw.split("\n",1)[-1].rsplit("```",1)[0]
                 data=json.loads(raw)
-                if not data.get("scenes"):raise ValueError("No scenes returned")
+                if not isinstance(data.get("scenes"),list) or not 1<=len(data["scenes"])<=36 or any(not isinstance(x,dict) or not x.get("narration") or not x.get("visual_prompt") for x in data["scenes"]):raise ValueError("Invalid scenes returned")
                 return data
         except Exception as exc:errors.append(f"{secret}: {str(exc)[:160]}")
     raise RuntimeError("; ".join(errors) if errors else "Configure GROQ_API_KEY or OPENROUTER_API_KEY")
@@ -229,13 +231,57 @@ def render(pid:str,bg:BackgroundTasks):
     with Session() as db:
         p=get(db,pid)
         if not p.scenes or not all((s.image_path and Path(s.image_path).exists()) or (s.video_path and Path(s.video_path).exists()) for s in p.scenes):raise HTTPException(409,"All scenes require media")
-        if p.status=="rendering":raise HTTPException(409,"Already rendering")
+        if p.status in ("rendering","producing"):raise HTTPException(409,"Already rendering")
         p.status="rendering";p.error="";db.commit()
     bg.add_task(render_task,pid);return {"status":"rendering"}
 @app.get("/api/projects/{pid}/download/{asset}")
 def download(pid:str,asset:str):
-    if asset not in ("final_video.mp4","story.json","subtitles.srt"):raise HTTPException(404)
+    if asset not in ("final_video.mp4","story.json","subtitles.srt","voiceover.mp3","seo.json","thumbnail.jpg"):raise HTTPException(404)
     with Session() as db:get(db,pid)
     path=folder(pid)/asset
     if not path.exists():raise HTTPException(404)
     return FileResponse(path,filename=asset)
+
+# Automatic production orchestrator. Provider failures are visible and retryable.
+async def produce_task(pid):
+    from .production import narrate, soundtrack, extras, video_clip
+    try:
+        with Session() as db:
+            p=get(db,pid); needs_story=not p.scenes
+        if needs_story: await plan(pid)
+        with Session() as db:
+            p=get(db,pid);p.status="producing";db.commit()
+            ids=[x.id for x in p.scenes]
+        for sid in ids:
+            with Session() as db:
+                p=get(db,pid);sc=next(x for x in p.scenes if x.id==sid)
+                needs=not (sc.image_path and Path(sc.image_path).exists()) and not (sc.video_path and Path(sc.video_path).exists())
+            if needs: await generate_image(pid,sid)
+            with Session() as db:
+                p=get(db,pid);sc=next(x for x in p.scenes if x.id==sid)
+                if p.mode=="AI Video" or (p.mode=="Hybrid" and sc.media_kind=="ai_video"):
+                    if not sc.video_path:
+                        clip=await video_clip(sc,folder(pid))
+                        if clip:sc.video_path=str(clip)
+                        elif p.mode=="AI Video":raise RuntimeError("AI Video mode requires a configured video provider")
+                        else:sc.media_kind="image_animation"
+                        db.commit()
+        with Session() as db:
+            p=get(db,pid)
+            await narrate(p,folder(pid))
+            soundtrack(p,folder(pid))
+            extras(p,folder(pid))
+            p.status="rendering";db.commit()
+        await asyncio.to_thread(render_task,pid)
+    except Exception as exc:
+        with Session() as db:
+            p=get(db,pid);p.status="failed";p.error=str(getattr(exc,"detail",exc))[:1000];db.commit()
+
+@app.post("/api/projects/{pid}/produce",status_code=202)
+def produce(pid:str,bg:BackgroundTasks):
+    with Session() as db:
+        p=get(db,pid)
+        if p.status in ("planning","producing","rendering"):raise HTTPException(409,"Production already running")
+        p.status="producing";p.error="";db.commit()
+    bg.add_task(produce_task,pid)
+    return {"status":"producing"}
