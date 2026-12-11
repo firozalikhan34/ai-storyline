@@ -182,9 +182,9 @@ def write_subtitles(p):
     for i,s in enumerate(p.scenes,1):
         end=start+s.duration
         text=(s.narration or "").strip()
-        if text:lines.append(f"{i}\\n{stamp(start)} --> {stamp(end)}\\n{text}\\n")
+        if text:lines.append(f"{i}\n{stamp(start)} --> {stamp(end)}\n{text}\n")
         start=end
-    (folder(p.id)/"subtitles.srt").write_text("\\n".join(lines),encoding="utf-8")
+    (folder(p.id)/"subtitles.srt").write_text("\n".join(lines),encoding="utf-8")
 
 def render_task(pid):
     with Session() as db:
