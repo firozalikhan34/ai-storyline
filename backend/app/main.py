@@ -66,7 +66,7 @@ def create(data:NewProject):
 @app.get("/api/projects/{pid}")
 def project(pid:str):
     with Session() as db:return out(get(db,pid))
-SYSTEM="You are a documentary filmmaker. Return only JSON with title, scenes, seo. Each scene needs narration in the requested language, visual_prompt and motion_prompt in English, characters array, duration integer, media_kind. Be cautious about disputed historical details. Scenes must be distinct. No markdown."
+SYSTEM="You are a documentary filmmaker. Return only JSON with title, scenes, seo. Each scene needs narration in the requested language, visual_prompt and motion_prompt in English, characters array, duration integer, media_kind. Be cautious about disputed historical details. Scenes must be distinct. Include a character bible with stable appearance descriptions, repeat the exact descriptions in each relevant scene visual_prompt and characters array, and never insert unrelated recurring characters. Include SEO title, description, hashtags, tags. No markdown."
 async def story_ai(p):
     request=f"Topic: {p.topic}; category: {p.category}; language: {p.language}; style: {p.style}; target length: {p.duration} seconds. Return exactly {max(2,round(p.duration/8))} cinematic scenes with a hook, middle, ending and scene-specific visuals. Keep voiceover natural and historically cautious."
     choices=[("GROQ_API_KEY","https://api.groq.com/openai/v1","GROQ_MODEL","llama-3.3-70b-versatile"),
@@ -98,7 +98,7 @@ async def plan(pid:str):
             for i,item in enumerate(raw):
                 db.add(Scene(id=str(uuid.uuid4()),project_id=pid,number=i+1,duration=lengths[i],
                   narration=str(item.get("narration","")),visual_prompt=str(item.get("visual_prompt","")),
-                  motion_prompt=str(item.get("motion_prompt","Slow dolly shot")),characters=json.dumps(item.get("characters",[])),
+                  motion_prompt=str(item.get("motion_prompt","Slow dolly shot")),characters=json.dumps(item.get("characters",[]),ensure_ascii=False),
                   media_kind="image_animation" if p.mode=="Free" else item.get("media_kind","image_animation")))
             p.status="planned";p.error="";p.title=str(response.get("title",p.topic))
             folder(pid).joinpath("story.json").write_text(json.dumps(response,ensure_ascii=False,indent=2),encoding="utf-8")
@@ -122,7 +122,7 @@ async def generate_image(pid:str,sid:str):
         account=os.getenv("CLOUDFLARE_ACCOUNT_ID");token=os.getenv("CLOUDFLARE_API_TOKEN")
         if not account or not token:raise HTTPException(424,"Cloudflare image API credentials not configured")
         model=os.getenv("CLOUDFLARE_IMAGE_MODEL","@cf/black-forest-labs/flux-1-schnell")
-        prompt=s.visual_prompt+"; "+p.style+", cinematic vertical 9:16, no text"
+        prompt=s.visual_prompt+"; recurring character reference descriptions: "+(s.characters or "[]")+"; "+p.style+", cinematic vertical 9:16, no text"
         try:
             async with httpx.AsyncClient(timeout=120) as client:
                 r=await client.post(f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{model}",
@@ -207,6 +207,8 @@ def render_task(pid):
             concat=folder(pid)/"concat.txt";concat.write_text("".join(f"file '{f.name}'\n" for f in files))
             subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(concat),"-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",str(folder(pid)/"final_video.mp4")],check=True,stderr=subprocess.PIPE,timeout=300)
             write_subtitles(p)
+            from .finishing import burn_captions
+            burn_captions(folder(pid))
             voice=next(iter(folder(pid).glob("voiceover.*")),None)
             music=next(iter(folder(pid).glob("music.*")),None)
             if voice or music:
