@@ -72,6 +72,8 @@ def extras(p,root):
 
 async def video_clip(scene,root):
     # Optional self-hosted image-to-video adapter; explicit opt-in.
+    if os.getenv("FAL_KEY"):
+        return await fal_video(scene,root)
     endpoint=os.getenv("VIDEO_PROVIDER_URL")
     if not endpoint:return None
     if not scene.image_path:return None
@@ -82,3 +84,23 @@ async def video_clip(scene,root):
         if not r.headers.get("content-type","").startswith("video/"):raise RuntimeError("Video adapter must return video bytes")
         path=root/f"generated_{scene.number}.mp4";path.write_bytes(r.content)
         return path
+
+async def fal_video(scene,root):
+    import base64, asyncio
+    if not scene.image_path:return None
+    model=os.getenv("FAL_VIDEO_MODEL","fal-ai/kling-video/v2.1/standard/image-to-video")
+    headers={"Authorization":"Key "+os.environ["FAL_KEY"]}
+    encoded=base64.b64encode(Path(scene.image_path).read_bytes()).decode()
+    async with httpx.AsyncClient(timeout=90) as client:
+        r=await client.post("https://queue.fal.run/"+model,headers=headers,json={"image_url":"data:image/jpeg;base64,"+encoded,"prompt":scene.motion_prompt,"duration":"10" if scene.duration>5 else "5"})
+        r.raise_for_status();job=r.json()
+        for _ in range(120):
+            r=await client.get(job["status_url"],headers=headers);r.raise_for_status()
+            status=r.json()["status"]
+            if status=="COMPLETED":break
+            if status in ("FAILED","CANCELLED"):raise RuntimeError("Video provider "+status)
+            await asyncio.sleep(5)
+        else:raise RuntimeError("Video provider timed out")
+        r=await client.get(job["response_url"],headers=headers);r.raise_for_status()
+        r=await client.get(r.json()["video"]["url"]);r.raise_for_status()
+        path=root/f"generated_{scene.number}.mp4";path.write_bytes(r.content);return path
