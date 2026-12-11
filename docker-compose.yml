@@ -1,0 +1,16 @@
+services:
+  api:
+    build: ./backend
+    env_file: .env
+    volumes:
+      - ./storage:/app/storage
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+  web:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      - api
+    restart: unless-stopped
