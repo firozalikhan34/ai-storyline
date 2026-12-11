@@ -6,3 +6,5 @@ pydantic>=2,<3
 python-multipart>=0.0.9
 pillow>=10,<13
 pytest>=8,<10
+
+python-dotenv>=1,<2
