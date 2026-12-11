@@ -101,7 +101,7 @@ async def plan(pid:str):
                   motion_prompt=str(item.get("motion_prompt","Slow dolly shot")),characters=json.dumps(item.get("characters",[])),
                   media_kind="image_animation" if p.mode=="Free" else item.get("media_kind","image_animation")))
             p.status="planned";p.error="";p.title=str(response.get("title",p.topic))
-            folder(pid).joinpath("story.json").write_text(json.dumps(response,ensure_ascii=False,indent=2))
+            folder(pid).joinpath("story.json").write_text(json.dumps(response,ensure_ascii=False,indent=2),encoding="utf-8")
             db.commit();return out(get(db,pid))
         except Exception as exc:
             p.status="failed";p.error=str(exc)[:1000];db.commit();raise HTTPException(502,p.error)
@@ -196,7 +196,7 @@ def render_task(pid):
             for s in p.scenes:
                 dest=folder(pid)/f"clip_{s.number:03d}.mp4"
                 if s.video_path and Path(s.video_path).exists():
-                    args=["ffmpeg","-y","-i",s.video_path,"-t",str(s.duration),"-vf","scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,format=yuv420p","-an","-c:v","libx264",str(dest)]
+                    args=["ffmpeg","-y","-i",s.video_path,"-t",str(s.duration),"-vf","scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,tpad=stop_mode=clone:stop_duration=180,format=yuv420p","-an","-c:v","libx264","-preset","veryfast",str(dest)]
                 elif s.image_path and Path(s.image_path).exists():
                     frames=s.duration*30
                     vf=f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1200:2134,zoompan=z='min(zoom+0.00065,1.12)':d={frames}:s=1080x1920:fps=30,format=yuv420p"
